@@ -492,6 +492,7 @@ struct JsonPlugin {
     /// 第一帧请求把键盘焦点交给自绘画布。
     want_focus: bool,
     press: Option<Press>,
+    last_quoted_click: Option<(usize, usize)>,
     scroll_accum: f32,
     last_rect: Rect,
     #[cfg(test)]
@@ -517,6 +518,7 @@ impl JsonPlugin {
             pristine: true,
             want_focus: true,
             press: None,
+            last_quoted_click: None,
             scroll_accum: 0.0,
             last_rect: empty_rect(),
             #[cfg(test)]
@@ -590,6 +592,7 @@ impl JsonPlugin {
             self.pristine = true;
             self.want_focus = true;
             self.press = None;
+            self.last_quoted_click = None;
             self.scroll_accum = 0.0;
             self.preview_error = None;
             self.notice = notice.map(|(message, is_error)| Notice {
@@ -614,6 +617,7 @@ impl JsonPlugin {
             self.focus = Focus::Editor;
             self.want_focus = true;
             self.press = None;
+            self.last_quoted_click = None;
             self.scroll_accum = 0.0;
             self.preview_error = None;
             self.notice = notice.map(|(message, is_error)| Notice {
@@ -743,6 +747,20 @@ impl JsonPlugin {
         let char_idx = nearest_boundary(xs, (x - CODE_LEFT).max(0.0));
         let byte = byte_from_char_index(&line.text, char_idx);
         Some(line.start + byte)
+    }
+
+    fn quoted_range_at(&self, metrics: &PaintMetrics, x: f32, y: f32) -> Option<(usize, usize)> {
+        if y < PAD_TOP || y >= metrics.editor_h || x < CODE_LEFT {
+            return None;
+        }
+        let row = ((y - PAD_TOP) / LINE_HEIGHT) as usize;
+        let line = self.editor.lines.get(*metrics.display_rows.get(row)?)?;
+        let xs = metrics.row_x.get(row)?;
+        // Hit the character under the pointer, not the nearest caret boundary.
+        let col = xs
+            .partition_point(|&edge| edge <= x - CODE_LEFT)
+            .checked_sub(1)?;
+        line.quoted_range_at(byte_from_char_index(&line.text, col))
     }
 
     fn fold_line_at(&self, metrics: &PaintMetrics, x: f32, y: f32) -> Option<usize> {
@@ -1159,9 +1177,27 @@ impl JsonPlugin {
             }
         }
 
-        // ---- Pointer: release (run a toolbar action if it ended on its icon) --
+        // ---- Pointer: release ------------------------------------------------
         if input_released {
-            if let Some(Press::Icon(action)) = self.press
+            // CPUI counts nearby presses on the whole canvas, including drags.
+            // Only pair two plain clicks on the same quoted token.
+            let previous = self.last_quoted_click.take();
+            if matches!(self.press, Some(Press::Editor { .. }))
+                && resp.clicked()
+                && !shift
+                && self.editor.selection().is_none()
+                && let Some((lx, ly)) = local
+                && let Some((start, end)) = self.quoted_range_at(&metrics, lx, ly)
+            {
+                if resp.clicks() >= 2 && previous == Some((start, end)) {
+                    self.editor.anchor = Some(start);
+                    self.editor.cursor = end;
+                    ensure_caret = true;
+                    changed = true;
+                } else {
+                    self.last_quoted_click = Some((start, end));
+                }
+            } else if let Some(Press::Icon(action)) = self.press
                 && let Some((lx, ly)) = local
                 && in_card(lx, ly)
                 && icon_at(lx, ly, w, h) == Some(action)
@@ -2190,6 +2226,63 @@ mod tests {
         println!("wrote {}", path.display());
     }
 
+    fn click(
+        ctx: &mut cpui::Context,
+        target: &mut cpui::Offscreen,
+        app: &mut Harness,
+        x: f32,
+        y: f32,
+    ) {
+        ctx.input.pointer = Some((x, y));
+        ctx.frame(target, app);
+        ctx.input.pressed = true;
+        ctx.input.down = true;
+        ctx.frame(target, app);
+        ctx.input.pressed = false;
+        ctx.input.released = true;
+        ctx.input.down = false;
+        ctx.frame(target, app);
+        ctx.frame(target, app);
+    }
+
+    #[test]
+    fn double_click_selects_only_the_quoted_content() {
+        let mut target = cpui::Offscreen::new(732.0, 240.0, 1.0).unwrap();
+        let mut ctx = cpui::Context::new(cpui::Theme::light());
+        let text = r#"{"features":["detached-window","0.3.4","中文 \"值\"",""]}"#;
+        let mut app = Harness {
+            plugin: JsonPlugin::fresh(),
+            ready: false,
+            initial: Some(text.into()),
+        };
+        for _ in 0..3 {
+            ctx.frame(&mut target, &mut app);
+        }
+        for (hit, expected) in [
+            ("-", Some("detached-window")),
+            (".3", Some("0.3.4")),
+            ("值", Some(r#"中文 \"值\""#)),
+            (":", None),
+            ("\"\"]", None),
+            ("tures", Some("features")),
+        ] {
+            let col = text[..text.find(hit).unwrap()].chars().count();
+            let xs = &app.plugin.first_row_x;
+            let x = CODE_LEFT + (xs[col] + xs[col + 1]) * 0.5;
+            let y = PAD_TOP + LINE_HEIGHT * 0.5;
+            click(&mut ctx, &mut target, &mut app, x, y);
+            assert_eq!(app.plugin.editor.selection(), None);
+            click(&mut ctx, &mut target, &mut app, x, y);
+            assert_eq!(app.plugin.editor.selected_text(), expected, "hit: {hit}");
+            if hit == "\"\"]" {
+                assert_eq!(app.plugin.editor.cursor, text.find(hit).unwrap() + 1);
+            }
+        }
+        ctx.input.text.push_str("功能");
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.plugin.editor.text, text.replace("features", "功能"));
+    }
+
     #[test]
     fn offscreen_pointer_and_keyboard_harness() {
         let width = 732u32;
@@ -2214,23 +2307,6 @@ mod tests {
         if let Some(dir) = &shots {
             save_bmp(dir, "h-default.bmp", &target.snapshot());
         }
-
-        let click = |ctx: &mut cpui::Context,
-                     target: &mut cpui::Offscreen,
-                     app: &mut Harness,
-                     x: f32,
-                     y: f32| {
-            ctx.input.pointer = Some((x, y));
-            ctx.frame(target, app);
-            ctx.input.pressed = true;
-            ctx.input.down = true;
-            ctx.frame(target, app);
-            ctx.input.pressed = false;
-            ctx.input.released = true;
-            ctx.input.down = false;
-            ctx.frame(target, app);
-            ctx.frame(target, app);
-        };
 
         // Fold line 5 (`"features": [`), then unfold it again.
         click(
@@ -2406,13 +2482,7 @@ mod tests {
 
         // Click after `{`, extend a selection with Shift+Right, then copy via
         // the toolbar's minify-copy icon (notice only; clipboard is offscreen).
-        click(
-            &mut ctx,
-            &mut target,
-            &mut app,
-            after_brace,
-            PAD_TOP + 10.0,
-        );
+        click(&mut ctx, &mut target, &mut app, after_brace, PAD_TOP + 10.0);
         ctx.input.shift = true;
         ctx.input.push_key(Key::Right);
         ctx.frame(&mut target, &mut app);

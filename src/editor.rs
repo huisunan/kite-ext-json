@@ -41,8 +41,27 @@ pub struct LineInfo {
     pub start: usize,
     /// Line text without the trailing newline.
     pub text: String,
-    /// Token spans covering `text` exactly, merged when adjacent and same kind.
+    /// Token spans covering `text` exactly. Quoted tokens stay separate.
     pub tokens: Vec<TokenSpan>,
+}
+
+impl LineInfo {
+    /// Document byte offsets for the source between the two quotes, escapes intact.
+    pub fn quoted_range_at(&self, byte: usize) -> Option<(usize, usize)> {
+        let token = self
+            .tokens
+            .iter()
+            .find(|t| (t.start..t.end).contains(&byte))?;
+        if !matches!(token.kind, TokenKind::Key | TokenKind::String) {
+            return None;
+        }
+        // An unfinished string can end in an escaped quote while being edited.
+        let inner = self.text[token.start + 1..token.end].strip_suffix('"')?;
+        if inner.bytes().rev().take_while(|&b| b == b'\\').count() % 2 != 0 {
+            return None;
+        }
+        Some((self.start + token.start + 1, self.start + token.end - 1))
+    }
 }
 
 /// Tokenise one line using the rules of the old GPUI `tokenize_line`:
@@ -100,7 +119,11 @@ pub fn tokenize_line(line: &str) -> Vec<TokenSpan> {
             } else {
                 TokenKind::String
             };
-            push(start, i, kind, &mut tokens);
+            tokens.push(TokenSpan {
+                start,
+                end: i,
+                kind,
+            });
         } else if byte.is_ascii_digit()
             || (byte == b'-' && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit())
         {
@@ -970,6 +993,25 @@ mod tests {
             .find(|token| token.start <= start && start < token.end)
             .map(|token| token.kind)
             .expect("token covers needle")
+    }
+
+    #[test]
+    fn quoted_ranges_preserve_escapes_and_document_offsets() {
+        let text = "{\n  \"中文\": \"a\\\"b c\", \"path\": \"C:\\\\\"\n}";
+        let lines = build_lines(text);
+        let line = &lines[1];
+        for expected in ["中文", r#"a\"b c"#, r"C:\\"] {
+            let pos = line.text.find(expected).unwrap();
+            for byte in [pos - 1, pos, pos + expected.len()] {
+                let (start, end) = line.quoted_range_at(byte).unwrap();
+                assert_eq!(&text[start..end], expected);
+            }
+        }
+        assert_eq!(line.quoted_range_at(line.text.find(':').unwrap()), None);
+        assert_eq!(build_lines("\"\"")[0].quoted_range_at(0), Some((1, 1)));
+        for unfinished in ["\"", "\"abc", "\"abc\\\""] {
+            assert_eq!(build_lines(unfinished)[0].quoted_range_at(0), None);
+        }
     }
 
     #[test]
