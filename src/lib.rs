@@ -1,11 +1,11 @@
 //! Kite 扩展：JSON 编辑器（复刻旧版 uTools JSON 编辑器）。
 //!
-//! 这是面向 `kite-sdk` 0.2（插件 ABI v1）与 CPUI 0.4.2 的版本，但界面不再使用
+//! 这是面向 `kite-sdk` 0.3（插件 ABI v1）与 CPUI 0.4.2 的版本，但界面不再使用
 //! `textarea`：整块编辑面板由 `ui.canvas` 自绘，以还原旧版 GPUI 扩展的布局与交互：
 //! * 58px 行号栏、折叠箭头、细竖线、13px 等宽语法着色、选区与琥珀色光标；
 //! * 底部 38px 工具条：`this` + JS 过滤输入框 + 8 个旧版矢量图标按钮；
 //! * 右下角绿色 / 红色提示条，3.2 秒（错误 4.8 秒）后自动消失；
-//! * 点击 / 拖选、方向键、Home / End、PageUp / PageDown、Ctrl+A/C/V/X、撤销 / 重做、
+//! * 点击 / 拖选、方向键、Home / End、PageUp / PageDown、Ctrl（macOS 为 ⌘）+ A/C/V/X、撤销 / 重做、
 //!   Enter / Tab、IME 组合输入与滚轮滚动；
 //! * JS 过滤实时切换为只读预览，清空过滤（或点击编辑区）恢复编辑；
 //! * 纯逻辑（着色区间、折叠、光标、选区等）在 `src/editor.rs`，JSON 转换在 `src/json_core.rs`。
@@ -494,6 +494,8 @@ struct JsonPlugin {
     press: Option<Press>,
     scroll_accum: f32,
     last_rect: Rect,
+    #[cfg(test)]
+    first_row_x: Vec<f32>,
     /// Last filter error shown in the toast. Keeping it lets a persistent
     /// read-only error preview re-render without resetting the toast timer.
     preview_error: Option<String>,
@@ -517,6 +519,8 @@ impl JsonPlugin {
             press: None,
             scroll_accum: 0.0,
             last_rect: empty_rect(),
+            #[cfg(test)]
+            first_row_x: Vec::new(),
             preview_error: None,
         }
     }
@@ -1050,6 +1054,10 @@ impl JsonPlugin {
 
         // The locally clamped scroll offset from this frame's paint.
         self.editor.scroll = metrics.scroll;
+        #[cfg(test)]
+        if let Some(xs) = metrics.row_x.first() {
+            self.first_row_x.clone_from(xs);
+        }
         let mut changed = false;
         // Only bring the caret back into view when an edit / navigation /
         // pointer action asks for it. Free wheel scrolling must not be snapped
@@ -2351,14 +2359,18 @@ mod tests {
         assert_eq!(app.plugin.editor.text, "{\"a\":1}");
 
         // Drag selection from just after `{` to after `"a`.
+        // The active monospace font has different advances on macOS and Windows.
+        ctx.frame(&mut target, &mut app);
+        let after_brace = CODE_LEFT + app.plugin.first_row_x[1];
+        let after_a = CODE_LEFT + app.plugin.first_row_x[3];
         let drag_y = PAD_TOP + 10.0;
-        ctx.input.pointer = Some((CODE_LEFT + 4.0, drag_y));
+        ctx.input.pointer = Some((after_brace, drag_y));
         ctx.frame(&mut target, &mut app);
         ctx.input.pressed = true;
         ctx.input.down = true;
         ctx.frame(&mut target, &mut app);
         ctx.input.pressed = false;
-        ctx.input.pointer = Some((CODE_LEFT + 22.0, drag_y));
+        ctx.input.pointer = Some((after_a, drag_y));
         ctx.frame(&mut target, &mut app);
         ctx.input.released = true;
         ctx.input.down = false;
@@ -2398,7 +2410,7 @@ mod tests {
             &mut ctx,
             &mut target,
             &mut app,
-            CODE_LEFT + 4.0,
+            after_brace,
             PAD_TOP + 10.0,
         );
         ctx.input.shift = true;
@@ -2432,6 +2444,17 @@ mod tests {
         app.plugin.notice.as_mut().unwrap().shown_at = Instant::now() - Duration::from_secs(10);
         ctx.frame(&mut target, &mut app);
         assert!(app.plugin.notice.is_none());
+
+        // Composition is drawn separately; only committed text replaces the selection.
+        ctx.input.push_shortcut(cpui::Shortcut::command('a'));
+        ctx.frame(&mut target, &mut app);
+        ctx.input.preedit = "zhong".into();
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.plugin.editor.text, "{\"a\":1}");
+        ctx.input.preedit.clear();
+        ctx.input.text.push_str("{\"中文\":\"风筝🪁\"}");
+        ctx.frame(&mut target, &mut app);
+        assert_eq!(app.plugin.editor.text, "{\"中文\":\"风筝🪁\"}");
 
         // Light-theme default rendering of the same scene.
         let mut light_target =

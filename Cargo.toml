@@ -10,7 +10,7 @@ description = "Kite 的 JSON 编辑器扩展：格式化、压缩、转义、去
 crate-type = ["cdylib"]
 
 # Standalone crate: built against the sibling Kite checkout (`../kite`) which provides
-# `kite-sdk` 0.2 (plugin ABI v1, CPUI 0.4.2). It is not a member of the Kite workspace.
+# `kite-sdk` 0.3 (plugin ABI v1, CPUI 0.4.2). It is not a member of the Kite workspace.
 [workspace]
 
 [dependencies]
