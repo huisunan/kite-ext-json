@@ -1,6 +1,8 @@
 # kite-ext-json
 
-Kite 的 **JSON 编辑器**扩展（复刻 uTools「JSON 编辑器」）。当前版本 **0.2.3**，面向 Kite v0.4.0：基于 `kite-sdk` 0.3（插件 ABI v1）与 CPUI 0.4.2，但**界面按旧版 GPUI 扩展重新实现**：整块编辑面板由 `ui.canvas` 自绘，恢复行号栏、语法着色、折叠箭头、选区、光标、底部 JS 过滤 + 8 个图标按钮和右下角提示条。
+Kite 的 **JSON 编辑器**，支持 Windows x64 和 macOS（Apple Silicon、Intel）。可在启动器里格式化、压缩、转义和过滤 JSON，也能转换为 XML 或 TypeScript。
+
+[安装扩展](#兼容性与安装) · [本地开发](#本地开发与验证) · [构建与发布](#ci-与发布)
 
 ![JSON 编辑器截图](docs/screenshot.png)
 
@@ -10,7 +12,9 @@ Kite 的 **JSON 编辑器**扩展（复刻 uTools「JSON 编辑器」）。当�
 
 - 在 Kite 搜索框输入 `json`（可带参数：`json {"a":1}`、`json url a=1&b=2`），按 **Enter** 或点击搜索结果进入；仅输入关键字不会自动进入。
 - 进入后宿主只保留顶部的扩展标签头（名称、关键字、`×`、`Esc` 返回搜索、设置），**没有宿主搜索参数输入行**，键盘焦点直接交给编辑器。按 `Esc` 或点击标签头的 `×` 返回搜索。
-- 按 `Ctrl+D` 由宿主分离为独立窗口（标题栏下直接是编辑器，没有搜索框）；JSON 编辑器在分离窗口中会自动重新聚焦，可直接输入。
+- 按 `Ctrl + D`（macOS：`⌘ + D`）分离为独立窗口。分离后焦点回到编辑器，可直接输入。
+
+> macOS 上，全选、复制、剪切、粘贴和撤销分别用 `⌘ + A/C/X/V/Z`，重做用 `⌘ + Shift + Z`。以下编辑和过滤示例以 Windows 的 `Ctrl` 组合键为例。
 
 ## 界面与交互
 
@@ -139,17 +143,12 @@ Kite 的 **JSON 编辑器**扩展（复刻 uTools「JSON 编辑器」）。当�
 
 ## 兼容性与安装
 
-- **宿主**：Kite **v0.4.0** 及以上（Windows x64 MSVC）；
-- **依赖与 ABI**：`kite-sdk` 0.3（Kite 插件 ABI v1：`Plugin` trait + `export_plugin!`，DLL 导出 `kite_plugin_*` 六个必选符号 + 可选 `kite_plugin_metadata` 元数据导出）、`cpui = "=0.4.2"`（必须与宿主精确一致）；
-- **当前版本**：**0.2.3**。旧版 GPUI 扩展 DLL（`kite-sdk` 0.1 / `kite_extension_entry_v1`）无法在 Kite v0.4.0 中加载。
+需要对应平台的 Kite，使用 `kite-sdk` 0.3、插件 ABI v1 和 CPUI 0.4.2。可在「设置 → 扩展商店」搜索 `kite-ext-json`，或从[发布页](https://github.com/kite-official/kite-ext-json/releases)选择与系统匹配的 ZIP，直接拖入 Kite。
 
-从本仓库的 [Releases](https://github.com/kite-official/kite-ext-json/releases) 下载 **v0.2.3**（或更新的 0.2.x）的 `kite-ext-json-windows-x64.zip`，解压得到 `kite_ext_json.dll`，放到 `%APPDATA%\Kite\extensions\`（或 `kite.exe` 同级目录的 `extensions\` 下）；也可以设置 `KITE_PLUGIN_DIR` 指向 DLL 所在目录（设置后宿主只扫描该目录，适合本地联调、隔离环境）：
-
-```text
-kite.exe
-extensions/
-  kite_ext_json.dll
-```
+| 系统 | 安装包 | 手动安装时的目标文件 |
+| --- | --- | --- |
+| Windows x64 | `kite-ext-json-windows-x64.zip` | `%APPDATA%\Kite\extensions\kite_ext_json.dll` |
+| macOS 通用版 | `kite-ext-json-macos-universal.zip` | `~/Library/Application Support/Kite/extensions/libkite_ext_json.dylib` |
 
 > `v0.1.x` 的 Release 是旧版 GPUI 协议包，不能在 Kite v0.4.0 中加载；请认准 `v0.2.x`。
 
@@ -157,12 +156,30 @@ extensions/
 
 ## 本地开发与验证
 
-本扩展版本 `0.2.3`，是独立 Cargo 包，依赖同级检出的 Kite 源码（`../kite/crates/kite-sdk`，`kite-sdk` 0.3）：
+本扩展是独立 Cargo 包，依赖同级检出的 Kite 源码（`../kite/crates/kite-sdk`）。宿主和扩展应使用相同的 Rust 工具链。以下命令从 `kite-ext-json` 根目录执行。
+
+**macOS**：准备 Xcode 命令行工具，构建两种架构并生成通用 ZIP：
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+cargo test --locked
+cargo build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+bash tools/package-macos.sh
+```
+
+产物位于 `dist/kite-ext-json-macos-universal.zip`。脚本会合并两种架构、签名并校验动态库。默认使用临时签名，可用 `KITE_CODESIGN_IDENTITY` 指定签名身份。用支持 macOS 的 Kite 源码验证实际安装包：
+
+```sh
+KITE_DATA_DIR="$(mktemp -d)" KITE_TEST_JSON_ZIP="$PWD/dist/kite-ext-json-macos-universal.zip" \
+  cargo test --manifest-path ../kite/Cargo.toml --release --locked -p kite-launcher \
+  --test macos_extension install_and_render_json_release -- --ignored
+```
+
+**Windows**：使用 x64 MSVC 工具链：
 
 ```powershell
-cd kite-ext-json
-cargo test --target-dir target          # 43 个测试
-cargo build --release --target-dir target
+cargo test --locked --target-dir target
+cargo build --locked --release --target-dir target
 # 产物：target\release\kite_ext_json.dll
 ```
 
@@ -190,11 +207,9 @@ cargo build --release --target-dir target
 
 ## CI 与发布
 
-`.github/workflows/release.yml` 是自包含的 GitHub Actions 工作流（`windows-latest`），固定 Rust `1.100.0-x86_64-pc-windows-msvc`：检出本仓库到 `ext/`、`kite-official/kite`（`ref: main`，提供 `kite-sdk` 0.3 / CPUI 0.4.2）到 `kite/`，执行 `cargo test` 与 `cargo build --release`，把 `kite_ext_json.dll` 打包成 `kite-ext-json-windows-x64.zip` 并上传 artifact。
+[GitHub Actions 工作流](.github/workflows/release.yml) 将扩展和 `kite-official/kite` 的 `main` 分支检出到同级目录，在 Windows 和 macOS 上并行测试、构建和上传 ZIP。Windows 使用 Rust 1.100.0 MSVC，macOS 生成包含 Apple Silicon 和 Intel 的通用动态库。
 
-- 推送 `main`、PR 或手动 `workflow_dispatch`：运行测试与构建、上传 zip artifact（不创建 Release）；
-- 推送 `v*` 标签：额外创建 / 更新对应 GitHub Release 并挂上该 zip（需要 `contents: write`，工作流已声明）；
-- 工作流里 Kite 的 `ref` 当前为 `main`；Kite `v0.4.0` 打标签后建议改为 `v0.4.0` 以固定 SDK。
+推送到 `main`、提交拉取请求或手动运行时只生成构建产物。推送 `v*` 标签且两端均成功后，由一个发布任务创建或更新对应版本，同时上传两个 ZIP。只有发布任务需要写入权限。
 
 ## 目录结构
 
@@ -208,9 +223,9 @@ src/editor.rs                   纯编辑器模型：行/Token 着色区间、�
 src/json_core.rs                手写 JSON 解析 / 格式化 / 压缩 / 转义、去注释、XML / TypeScript 转换、
                                 URL 参数解析、JS 风格过滤子集与 10 个单元测试（未改动）
 docs/screenshot.png             深色默认画面（旧版短示例 JSON，无 toast）
+tools/package-macos.sh          合并双架构动态库、签名、校验并打包
 .github/workflows/release.yml   自包含的测试 / 构建 / 打包 / 发布工作流
 README.md
-LICENSE
 ```
 
 ## 相关链接
@@ -218,8 +233,4 @@ LICENSE
 - Kite 官网：<https://kite-official.github.io/>
 - 扩展开发指南（GUIDE）：<https://kite-official.github.io/GUIDE.md>
 - Kite 主仓库：<https://github.com/kite-official/kite>
-- 本仓库 Releases：<https://github.com/kite-official/kite-ext-json/releases>
-
-## 许可
-
-MIT
+- 版本下载：<https://github.com/kite-official/kite-ext-json/releases>
