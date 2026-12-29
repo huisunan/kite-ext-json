@@ -1,6 +1,6 @@
 [package]
 name = "kite-ext-json"
-version = "0.2.3"
+version = "0.2.6"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -16,6 +16,9 @@ crate-type = ["cdylib"]
 [dependencies]
 kite-sdk = { path = "../kite/crates/kite-sdk" }
 cpui = "=0.4.2"
+roxmltree = "0.21"
+yaml_serde = "0.10"
+serde_json = "1"
 
 [profile.release]
 opt-level = "s"
